@@ -899,3 +899,23 @@ Branch kerja **production** beserta tautan file sudah tersedia. `uji-login` dipe
 - Empat file aplikasi yang direvisi: Script **score.gs**, **period-masters.gs**; HTML **index.html**, **score-client.html**. File lengkap/panduan: [PANDUAN-SKOR-NOVEMBER.md](PANDUAN-SKOR-NOVEMBER.md). Tetap kirim tautan GitHub per file, tidak ZIP atau potongan yang harus dicari.
 -529tes Node lulus,9suite browser lulus termasuk suite baru evaluation.19regresi baru (17server+2client) menguji batas, bulan tutup vs berjalan, pergantian tahun, exact80, ketidakpastian, account/data tidak berubah, shared reads dan insentif identik. TesbrowserSkor lama dan suiteevaluasi diulang setelah penyesuaian tampilan.
 - Belum ada kode/dataGoogle yang diubah agen. Pengguna perlu mengganti semua4file, Simpan, A3aman untuk merekam aturan bulan berjalan, lalu Versi baru deploymentProduction yang sama dan buka /exec→SkorNovember. Jangan reset/saldoawal ulang atau membuat transaksifiktif. Keberhasilan deploy revisi evaluasi belum dikonfirmasi; bukti /execR2/backup COMPLETE/monitor bersih sebelumnya tetap berlaku, jangan meminta ulang seluruh pemeriksaan lama tanpa masalah baru.
+
+
+### Checkpoint jeda — 7 Desember 2026 WIB (Firestore Fase 1 aktif di Production)
+
+- Lingkungan lokal PC user kini sudah terpasang **Git 2.56.1** (login GitHub tersimpan) dan **Node.js LTS v26.14.0**. Workspace lokal di `C:\Users\asus\Project\KCH Team Analytics`, branch aktif `sales-account-access`.
+- Pendekatan migrasi Firestore lama (Cloud Shell + Python) dibuat ulang bersih dalam **Fase 1** langsung dari Apps Script Production (`kch-team-analytics-production`), tanpa mengubah/menghapus data bisnis:
+  - File baru `firestore-db.gs` menyediakan 5 fungsi publik terproteksi Admin Production: `cekKoneksiFirestore`, `sinkronkanSheetsKeFirestore`, `bandingkanSheetsDanFirestore`, `aktifkanBacaFirestore` (hanya aktif jika 100% parity cocok), dan `nonaktifkanBacaFirestore` (rollback 1 detik ke Sheets).
+  - `appsscript.json` ditambah `oauthScopes` lengkap termasuk `https://www.googleapis.com/auth/datastore`.
+  - Integrasi baca cepat (`batchGet` 16 tabel + in-request cache + dirty-table fallback ke Sheets) dan dual-write pasca-simpan pada `code.gs`, `auth.gs`, `operations.gs`, dan `monthly-archives.gs`.
+  - Optimasi kecepatan startup: antrean 4 RPC berurutan digabung menjadi 1 RPC `getAppBootstrap` (`code.gs`, `auth.gs`, `auth-client.html`, `js.html`), `CacheService` 45 detik untuk verifikasi login Admin (otomatis terhapus saat akun diubah), penundaan `loadStockPickupData` 1,2 detik setelah dashboard tampil, serta `defer` pada `Chart.js` di `index.html`.
+- Bukti screenshot Production nyata yang sudah diterima dari user:
+  - `cekKoneksiFirestore` → `FIRESTORE_CONNECTED` (`2026-12-07 00:46:52`).
+  - `sinkronkanSheetsKeFirestore` → `FIRESTORE_SYNC_OK` (16 tabel, 415 baris: `PRODUCTS:25`, `PRICE_MASTER:200`, `DISTRIBUTORS:2`, `SALES:18`, `INVENTORY:25`, `SETTINGS:7`, `HOLIDAYS:2`, `FILES:8`, `ATTENDANCE:17`, `SALES_TRANSACTIONS:111`, dll.).
+  - `aktifkanBacaFirestore` → `PARITY_100_PERCENT_MATCH` (`mismatchCount: 0`) dan `FIRESTORE_READ_ENABLED`.
+  - Setelah pasang paket optimasi `getAppBootstrap` + deploy versi baru, user mengonfirmasi loading terasa lebih cepat, namun masih ingin lebih cepat lagi (sisa jeda berasal dari iframe & overhead runtime Apps Script `/exec`).
+- Verifikasi lokal: **579 / 579 tes Node lulus (0 fail)** termasuk `tests/firestore-db.test.cjs` dan `tests/auth.test.cjs`. Kode fitur sudah di-commit & push ke `origin/sales-account-access` (`d9a37da`).
+- **Langkah lanjut berikutnya (saat user siap):**
+  - Opsi A: Tambah instant client cache (`sessionStorage`) pada Apps Script agar refresh terasa instan sambil menyegarkan data di background.
+  - Opsi B: Mulai **Fase 2 (Firebase Hosting — Spark plan gratis)** agar Web App dibuka langsung dari CDN Firebase (`< 1 detik` tanpa iframe Apps Script) sambil tetap menjaga 0 data hilang/berubah.
+  - Operasional sementara: jika ada edit manual langsung di Google Sheets, jalankan `sinkronkanSheetsKeFirestore` sekali; untuk rollback darurat ke Sheets jalankan `nonaktifkanBacaFirestore`.
