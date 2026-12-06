@@ -206,11 +206,14 @@ function formatVisitPhotoTime_(value) {
 }
 
 function getSheetData_(sheetName) {
-  var data=typeof archiveEnabled_ === 'function' && archiveEnabled_() && ['SALES_TRANSACTIONS','ATTENDANCE'].indexOf(sheetName)>=0 ? archiveHistoryObjects_(sheetName) : getActiveSheetData_(sheetName);
+  var data = typeof fsReadTableForApp_ === 'function' ? fsReadTableForApp_(sheetName, true) : null;
+  if (!data) {
+    data = typeof archiveEnabled_ === 'function' && archiveEnabled_() && ['SALES_TRANSACTIONS','ATTENDANCE'].indexOf(sheetName)>=0 ? archiveHistoryObjects_(sheetName) : getActiveSheetData_(sheetName);
+  }
   if(sheetName==='SALES_TRANSACTIONS' && typeof opsReportRows_==='function')data={headers:data.headers,rows:opsReportRows_(data.rows)};
   return data;
 }
-function getActiveSheetData_(sheetName) {
+function readRawActiveSheetData_(sheetName) {
   var ss = getKchSpreadsheet_();
   var sheet = ss.getSheetByName(sheetName);
   if (!sheet) {
@@ -250,71 +253,92 @@ function getActiveSheetData_(sheetName) {
     }
     if (hasContent) rows.push(rowObj);
   }
-  return { headers: headers, rows: filterAuthorizedRows_(sheetName, rows) };
+  return { headers: headers, rows: rows };
+}
+function getActiveSheetData_(sheetName) {
+  var raw = readRawActiveSheetData_(sheetName);
+  return { headers: raw.headers, rows: filterAuthorizedRows_(sheetName, raw.rows) };
 }
 
 function getWorkDaysConfig_() {
-  var ss = getKchSpreadsheet_();
   var now = new Date();
   var year = now.getFullYear();
   var month = now.getMonth(); // 0 = Jan, 9 = Oct
   var todayDate = now.getDate();
   var daysInMonth = new Date(year, month + 1, 0).getDate();
 
-  // 1. Baca daftar tanggal merah nasional & daerah dari sheet HOLIDAYS
+  // 1. Baca daftar tanggal merah nasional & daerah dari Firestore (jika aktif) atau sheet HOLIDAYS
   var holidayMap = {};
-  var holidaySheetNames = ['HOLIDAYS', 'HARI_LIBUR', 'LIBUR'];
-  var holidaySheet = null;
+  var fsHolidays = typeof fsReadTableForApp_ === 'function' ? fsReadTableForApp_('HOLIDAYS', false) : null;
+  if (fsHolidays) {
+    var fsHeaders = fsHolidays.headers || [];
+    var fsDateKey = '';
+    var fsDescKey = '';
+    for (var fhc = 0; fhc < fsHeaders.length; fhc++) {
+      var fhName = String(fsHeaders[fhc] || '').toLowerCase().trim();
+      if (!fsDateKey && (fhName === 'date' || fhName === 'holiday_date' || fhName === 'tanggal' || fhName === 'tgl')) fsDateKey = fsHeaders[fhc];
+      else if (!fsDescKey && (fhName === 'holiday_name' || fhName === 'keterangan' || fhName === 'nama_libur' || fhName === 'description')) fsDescKey = fsHeaders[fhc];
+    }
+    if (!fsDateKey && fsHeaders.length) fsDateKey = fsHeaders[0];
+    (fsHolidays.rows || []).forEach(function(row) {
+      var normDate = normalizeDateString_(fsDateKey ? row[fsDateKey] : '');
+      if (normDate) {
+        var desc = (fsDescKey && row[fsDescKey]) ? String(row[fsDescKey]).trim() : 'Libur Nasional / Daerah';
+        holidayMap[normDate] = desc;
+      }
+    });
+  } else {
+    var ss = getKchSpreadsheet_();
+    var holidaySheetNames = ['HOLIDAYS', 'HARI_LIBUR', 'LIBUR'];
+    var holidaySheet = null;
 
-  for (var h = 0; h < holidaySheetNames.length; h++) {
-    var sh = ss.getSheetByName(holidaySheetNames[h]);
-    if (sh && sh.getLastRow() > 1) {
-      holidaySheet = sh;
-      break;
+    for (var h = 0; h < holidaySheetNames.length; h++) {
+      var sh = ss.getSheetByName(holidaySheetNames[h]);
+      if (sh && sh.getLastRow() > 1) {
+        holidaySheet = sh;
+        break;
+      }
+    }
+
+    if (holidaySheet) {
+      try {
+        var hLastR = holidaySheet.getLastRow();
+        var hLastC = holidaySheet.getLastColumn();
+        var hHeaders = holidaySheet.getRange(1, 1, 1, hLastC).getDisplayValues()[0];
+
+        var colDateIdx = -1;
+        var colDescIdx = -1;
+        for (var hc = 0; hc < hHeaders.length; hc++) {
+          var hName = String(hHeaders[hc] || '').toLowerCase().trim();
+          if (hName === 'date' || hName === 'holiday_date' || hName === 'tanggal' || hName === 'tgl') {
+            colDateIdx = hc;
+          } else if (hName === 'holiday_name' || hName === 'keterangan' || hName === 'nama_libur' || hName === 'description') {
+            colDescIdx = hc;
+          }
+        }
+        if (colDateIdx === -1) colDateIdx = 0;
+
+        var hVals = holidaySheet.getRange(2, 1, hLastR - 1, hLastC).getDisplayValues();
+        for (var r = 0; r < hVals.length; r++) {
+          var rawDate = hVals[r][colDateIdx];
+          var normDate = normalizeDateString_(rawDate);
+          if (normDate) {
+            var desc = (colDescIdx !== -1 && hVals[r][colDescIdx]) ? String(hVals[r][colDescIdx]).trim() : 'Libur Nasional / Daerah';
+            holidayMap[normDate] = desc;
+          }
+        }
+      } catch (e) {}
     }
   }
 
-  if (holidaySheet) {
-    try {
-      var hLastR = holidaySheet.getLastRow();
-      var hLastC = holidaySheet.getLastColumn();
-      var hHeaders = holidaySheet.getRange(1, 1, 1, hLastC).getDisplayValues()[0];
-      
-      var colDateIdx = -1;
-      var colDescIdx = -1;
-      for (var hc = 0; hc < hHeaders.length; hc++) {
-        var hName = String(hHeaders[hc] || '').toLowerCase().trim();
-        if (hName === 'date' || hName === 'holiday_date' || hName === 'tanggal' || hName === 'tgl') {
-          colDateIdx = hc;
-        } else if (hName === 'holiday_name' || hName === 'keterangan' || hName === 'nama_libur' || hName === 'description') {
-          colDescIdx = hc;
-        }
-      }
-      if (colDateIdx === -1) colDateIdx = 0;
-
-      var hVals = holidaySheet.getRange(2, 1, hLastR - 1, hLastC).getDisplayValues();
-      for (var r = 0; r < hVals.length; r++) {
-        var rawDate = hVals[r][colDateIdx];
-        var normDate = normalizeDateString_(rawDate);
-        if (normDate) {
-          var desc = (colDescIdx !== -1 && hVals[r][colDescIdx]) ? String(hVals[r][colDescIdx]).trim() : 'Libur Nasional / Daerah';
-          holidayMap[normDate] = desc;
-        }
-      }
-    } catch (e) {}
-  }
-
   // 2. Baca SETTINGS untuk fleksibilitas override (opsional)
-  var settingSheet = ss.getSheetByName('SETTINGS');
   var settingsMap = {};
-  if (settingSheet && settingSheet.getLastRow() > 1) {
-    try {
-      var sData = getSheetData_('SETTINGS').rows;
-      sData.forEach(function(s) {
-        if (s.setting_key) settingsMap[normalizeKey_(s.setting_key)] = s.setting_value;
-      });
-    } catch (err) {}
-  }
+  try {
+    var sData = getSheetData_('SETTINGS').rows;
+    sData.forEach(function(s) {
+      if (s.setting_key) settingsMap[normalizeKey_(s.setting_key)] = s.setting_value;
+    });
+  } catch (err) {}
 
   // 3. Kalkulasi Otomatis: Hari kalender bulan berjalan dikurangi hari Minggu & tanggal merah di sheet HOLIDAYS
   var autoTotalWorkDays = 0;
@@ -359,8 +383,27 @@ function getWorkDaysConfig_() {
 }
 
 function getHolidayDateMap_() {
-  var ss = getKchSpreadsheet_();
   var holidayMap = {};
+  var fsHolidays = typeof fsReadTableForApp_ === 'function' ? fsReadTableForApp_('HOLIDAYS', false) : null;
+  if (fsHolidays) {
+    var fsHeaders = fsHolidays.headers || [];
+    var fsDateKey = '';
+    for (var fc = 0; fc < fsHeaders.length; fc++) {
+      var fh = String(fsHeaders[fc] || '').toLowerCase().trim();
+      if (fh === 'date' || fh === 'holiday_date' || fh === 'tanggal' || fh === 'tgl') {
+        fsDateKey = fsHeaders[fc];
+        break;
+      }
+    }
+    if (!fsDateKey && fsHeaders.length) fsDateKey = fsHeaders[0];
+    (fsHolidays.rows || []).forEach(function(row) {
+      var dateStr = normalizeDateString_(fsDateKey ? row[fsDateKey] : '');
+      if (dateStr) holidayMap[dateStr] = true;
+    });
+    return holidayMap;
+  }
+
+  var ss = getKchSpreadsheet_();
   var holidaySheetNames = ['HOLIDAYS', 'HARI_LIBUR', 'LIBUR'];
   var holidaySheet = null;
 
@@ -540,9 +583,32 @@ function getAttendanceWorkDatesBySales_(month, today) {
   return daysBySales;
 }
 
+function getAppBootstrap_(filters) {
+  if (typeof fsPreloadTables_ === 'function' && typeof fsReadEnabled_ === 'function' && fsReadEnabled_()) {
+    fsPreloadTables_([
+      'PRODUCTS','SALES','PRICE_MASTER','INVENTORY','VISIT_PHOTOS',
+      'KCH_NEWS','WEEKLY_MEETINGS','SETTINGS','HOLIDAYS','ATTENDANCE',
+      'DISTRIBUTORS','FILES','SALES_TRANSACTIONS','_KCH_OPERATIONS',
+      'ACTIVITY_LOGS','TODAY_PLAN'
+    ]);
+  }
+  var todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
+  return {
+    success: true,
+    user: getCurrentUserInfo_(),
+    metadata: getInitialAppMetadata_(),
+    dashboard: getDashboardMetrics_(filters || {}),
+    todayPlans: getTodayPlans_(todayStr)
+  };
+}
+
 function getInitialAppMetadata_() {
   try {
-    SpreadsheetApp.flush();
+    if (typeof fsPreloadTables_ === 'function' && typeof fsReadEnabled_ === 'function' && fsReadEnabled_()) {
+      fsPreloadTables_(['PRODUCTS','SALES','PRICE_MASTER','INVENTORY','VISIT_PHOTOS','KCH_NEWS','WEEKLY_MEETINGS','SETTINGS','HOLIDAYS','ATTENDANCE','DISTRIBUTORS','FILES']);
+    } else {
+      SpreadsheetApp.flush();
+    }
     var products = getSheetData_('PRODUCTS').rows;
     var rawSales = getSheetData_('SALES').rows;
     var priceMaster = getSheetData_('PRICE_MASTER').rows;
@@ -706,7 +772,11 @@ function getInitialAppMetadata_() {
 
 function getDashboardMetrics_(filters) {
   try {
-    SpreadsheetApp.flush();
+    if (typeof fsPreloadTables_ === 'function' && typeof fsReadEnabled_ === 'function' && fsReadEnabled_()) {
+      fsPreloadTables_(['SALES_TRANSACTIONS','_KCH_OPERATIONS','SALES','ATTENDANCE','ACTIVITY_LOGS','SETTINGS','HOLIDAYS']);
+    } else {
+      SpreadsheetApp.flush();
+    }
     filters = filters || {};
     var txData = getSheetData_('SALES_TRANSACTIONS').rows;
     var salesData = getSheetData_('SALES').rows;
@@ -1176,8 +1246,10 @@ function getTodayPlans_(dateStr) {
   try {
     var targetDate = normalizeDateString_(dateStr);
     if (!targetDate) targetDate = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
-    var planSheet = getKchSpreadsheet_().getSheetByName('TODAY_PLAN');
-    if (!planSheet && getCurrentUserInfo_().role === 'ADMIN') setupTodayPlanSheet_();
+    if (typeof fsReadEnabled_ !== 'function' || !fsReadEnabled_()) {
+      var planSheet = getKchSpreadsheet_().getSheetByName('TODAY_PLAN');
+      if (!planSheet && getCurrentUserInfo_().role === 'ADMIN') setupTodayPlanSheet_();
+    }
 
     var rows = getSheetData_('TODAY_PLAN').rows;
     var plans = rows.filter(function(row) {

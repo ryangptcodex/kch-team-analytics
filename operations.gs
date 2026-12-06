@@ -8,6 +8,7 @@ function opsAdmin_(){if(getCurrentUserInfo_().role!=='ADMIN')throw new Error('AC
 function opsSchemas_(){var s={};s[KCH_OPERATIONS_]=KCH_OPERATION_HEADERS_.slice();s.DAMAGED_STOCK=KCH_DAMAGED_HEADERS_.slice();return s;}
 function opsEntries_(ctx,meta,raw){
   var memo=!ctx&&!raw;if(memo&&KCH_OPERATION_CACHE_)return KCH_OPERATION_CACHE_;
+  if(memo&&typeof fsReadTableForApp_==='function'){var fsOps=fsReadTableForApp_(KCH_OPERATIONS_,false);if(fsOps){KCH_OPERATION_CACHE_=fsOps.rows;return fsOps.rows;}}
   ctx=ctx||{id:getKchSpreadsheet_().getId(),token:ScriptApp.getOAuthToken()};meta=meta||txMetadata_(ctx);
   if(!meta[KCH_OPERATIONS_])return [];
   var entries=txTable_(KCH_OPERATIONS_,raw&&raw[KCH_OPERATIONS_]||txRead_(ctx,[KCH_OPERATIONS_])[KCH_OPERATIONS_],KCH_OPERATION_HEADERS_,true).rows;if(memo)KCH_OPERATION_CACHE_=entries;return entries;

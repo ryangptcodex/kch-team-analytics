@@ -338,6 +338,10 @@
     if (viewName === 'input-tx') {
       setDefaultTransactionDate();
       ensureTransactionRows();
+      if (!appState.stockPickupLoaded && typeof loadStockPickupData === 'function') {
+        appState.stockPickupLoaded = true;
+        loadStockPickupData();
+      }
     }
     if (viewName === 'riwayat') loadTransactions(1);
     if (viewName === 'laporan-bulanan') {
@@ -345,7 +349,7 @@
       loadMonthlyTeamReport();
     }
     if (viewName === 'arsip-bulanan') openMonthlyArchives();
-    if (viewName === 'pengambilan') loadStockPickupData();
+    if (viewName === 'pengambilan') { appState.stockPickupLoaded = true; loadStockPickupData(); }
     if (viewName === 'stok') renderInventoryTable();
     if (viewName === 'harga') renderPriceMasterTable();
     if (viewName === 'tim') renderSalesProfiles();
@@ -378,14 +382,36 @@
     initKchAuthentication();
   });
 
-  function initApp() {
+  function scheduleDeferredStockLoad() {
+    if (typeof loadStockPickupData !== 'function') return;
+    if (appState.deferredStockTimer) clearTimeout(appState.deferredStockTimer);
+    var gen = typeof kchAuthGeneration === 'number' ? kchAuthGeneration : 0;
+    appState.deferredStockTimer = setTimeout(function() {
+      appState.deferredStockTimer = null;
+      if (typeof kchAuthGeneration === 'number' && gen !== kchAuthGeneration) return;
+      if (!appState.user || appState.stockPickupLoaded) return;
+      appState.stockPickupLoaded = true;
+      loadStockPickupData();
+    }, 1200);
+  }
+
+  function initApp(bootstrap) {
+    appState.stockPickupLoaded = false;
     updateDynamicGreeting();
     setDefaultTransactionDate();
     setupAttendanceDateControls();
     setupVisitPhotoDateControls();
     renderVisitPhotos();
     restorePendingSalesTransaction();
-    loadMetadata();
+    if (bootstrap && bootstrap.metadata && bootstrap.metadata.success) {
+      applyMetadataResponse(bootstrap.metadata, {
+        dashboard: bootstrap.dashboard,
+        todayPlans: bootstrap.todayPlans,
+        deferStock: true
+      });
+    } else {
+      loadMetadata();
+    }
   }
 
   function triggerManualSync() {
@@ -408,6 +434,87 @@
     ['salesTotalCountBadge', 'filesTotalCountBadge', 'kchNewsDashboardHeadline', 'kchNewsDashboardSummary'].forEach(function(id) { setText(id, text); });
   }
 
+  function applyMetadataResponse(res, opts) {
+    opts = opts || {};
+    appState.isLoadingMetadata = false;
+    if (!res || !res.success) {
+      showToast(res && res.message ? res.message : 'Gagal memuat metadata aplikasi.', 'error');
+      setDashboardLoadState('error');
+      setMetadataWidgetState('error');
+      showKchAuthError(res && res.message || 'Gagal memuat data aplikasi.');
+      appState.metadataCallbacks=[];appState.metadataRefreshQueued=false;return;
+    }
+
+    appState.lastSyncAt=res.asOf?String(res.asOf).slice(11,19):new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Jakarta'});
+    appState.user = res.user || appState.user;
+    appState.teams = res.teams || [];
+    appState.distributors = res.distributors || [];
+    appState.products = res.products || [];
+    appState.sales = res.sales || [];
+    appState.attendanceSales = res.attendanceSales || res.sales || [];
+    appState.priceMaster = res.priceMaster || [];
+    appState.inventory = res.inventory || [];
+    appState.files = res.files || [];
+    appState.visitPhotos = res.visitPhotos || [];
+    appState.kchNews = res.kchNews || [];
+    appState.weeklyMeetings = res.weeklyMeetings || [];
+    appState.canManageKchNews = !!res.canManageKchNews;
+    appState.canManageTodayPlan = !!res.canManageTodayPlan;
+    appState.canManageWeeklyMeetings = !!res.canManageWeeklyMeetings;
+    appState.workDays = res.workDays || null;
+
+    updateDynamicGreeting();
+    if (res.sidebarLogoUrl) {
+      var logo = document.querySelector('.brand-logo-icon');
+      if (logo) { var img = document.createElement('img'); img.src = res.sidebarLogoUrl; img.alt = 'Logo'; img.style.cssText = 'width:24px;height:28px;object-fit:contain'; logo.replaceChildren(img); }
+    }
+    populateAllSelects();
+    renderInventoryTable();
+    renderPriceMasterTable();
+    renderSalesProfiles();
+    renderDriveFiles();
+    renderVisitPhotos();
+    renderKchNews(appState.kchNews);
+    renderWeeklyMeetings(appState.weeklyMeetings || []);
+
+    if (opts.todayPlans && opts.todayPlans.success) {
+      var todayStr = getLocalDateInputValue();
+      setValue('todayPlanDate', todayStr);
+      setText('todayPlanDateLabel', formatDateIndo(todayStr));
+      appState.todayPlans = opts.todayPlans.plans || [];
+      if (typeof opts.todayPlans.canManage === 'boolean') appState.canManageTodayPlan = opts.todayPlans.canManage;
+      renderTodayPlans(appState.todayPlans);
+    } else {
+      renderTodayPlans(appState.todayPlans || []);
+      loadTodayPlans(getLocalDateInputValue());
+    }
+
+    ensureTransactionRows();
+    if (opts.deferStock) {
+      scheduleDeferredStockLoad();
+    } else if (typeof loadStockPickupData === 'function') {
+      appState.stockPickupLoaded = true;
+      loadStockPickupData();
+    }
+    if (appState.pendingTransaction) txClientLock(true);
+    if (appState.transactionEdit) updateEditTransactionTotals();
+
+    if (opts.dashboard && opts.dashboard.success) {
+      appState.isLoadingDashboard = false;
+      appState.lastSyncAt = opts.dashboard.asOf ? String(opts.dashboard.asOf).slice(11,19) : appState.lastSyncAt;
+      appState.dashboardData = opts.dashboard;
+      appState.attendanceData = opts.dashboard.todayAttendance || [];
+      renderDashboardData(opts.dashboard);
+    } else {
+      loadDashboardMetrics();
+    }
+
+    if(typeof startAuditSync==='function')startAuditSync();
+    if(appState.currentView==='foto-kunjungan')reloadVisitPhotosOnly();
+    if(appState.metadataRefreshQueued){appState.metadataRefreshQueued=false;loadMetadata();}
+    else {var readyCallbacks=appState.metadataCallbacks||[];appState.metadataCallbacks=[];readyCallbacks.forEach(function(fn){fn();});}
+  }
+
   function loadMetadata(callback) {
     if(typeof callback==='function'){if(!appState.metadataCallbacks)appState.metadataCallbacks=[];appState.metadataCallbacks.push(callback);}
     if (appState.isLoadingMetadata) {appState.metadataRefreshQueued=true;return;}
@@ -417,59 +524,20 @@
     appState.dashboardRequestSeq++;
     appState.isLoadingDashboard = false;
     setDashboardLoadState('loading');
-    kchRun()
+    var payload = {
+      period: appState.dashboardPeriod,
+      startDate: appState.dashboardPeriod === 'CUSTOM' ? appState.customStartDate : '',
+      endDate: appState.dashboardPeriod === 'CUSTOM' ? appState.customEndDate : '',
+      teamId: appState.dashboardTeamFilter || 'ALL',
+      attendanceDate: appState.attendanceDate || ''
+    };
+    var runner = kchRun()
       .withSuccessHandler(function(res) {
-        appState.isLoadingMetadata = false;
-        if (!res || !res.success) {
-          showToast(res && res.message ? res.message : 'Gagal memuat metadata aplikasi.', 'error');
-          setDashboardLoadState('error');
-          setMetadataWidgetState('error');
-          showKchAuthError(res && res.message || 'Gagal memuat data aplikasi.');
-          appState.metadataCallbacks=[];appState.metadataRefreshQueued=false;return;
+        if (res && res.metadata && typeof res.metadata === 'object') {
+          applyMetadataResponse(res.metadata, { dashboard: res.dashboard, todayPlans: res.todayPlans, deferStock: true });
+        } else {
+          applyMetadataResponse(res, { deferStock: false });
         }
-
-        appState.lastSyncAt=res.asOf?String(res.asOf).slice(11,19):new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Jakarta'});
-        appState.user = res.user || appState.user;
-        appState.teams = res.teams || [];
-        appState.distributors = res.distributors || [];
-        appState.products = res.products || [];
-        appState.sales = res.sales || [];
-        appState.attendanceSales = res.attendanceSales || res.sales || [];
-        appState.priceMaster = res.priceMaster || [];
-        appState.inventory = res.inventory || [];
-        appState.files = res.files || [];
-        appState.visitPhotos = res.visitPhotos || [];
-        appState.kchNews = res.kchNews || [];
-        appState.weeklyMeetings = res.weeklyMeetings || [];
-        appState.canManageKchNews = !!res.canManageKchNews;
-        appState.canManageTodayPlan = !!res.canManageTodayPlan;
-        appState.canManageWeeklyMeetings = !!res.canManageWeeklyMeetings;
-        appState.workDays = res.workDays || null;
-
-        updateDynamicGreeting();
-        if (res.sidebarLogoUrl) {
-          var logo = document.querySelector('.brand-logo-icon');
-          if (logo) { var img = document.createElement('img'); img.src = res.sidebarLogoUrl; img.alt = 'Logo'; img.style.cssText = 'width:24px;height:28px;object-fit:contain'; logo.replaceChildren(img); }
-        }
-        populateAllSelects();
-        renderInventoryTable();
-        renderPriceMasterTable();
-        renderSalesProfiles();
-        renderDriveFiles();
-        renderVisitPhotos();
-        renderKchNews(appState.kchNews);
-        renderTodayPlans(appState.todayPlans || []);
-        renderWeeklyMeetings(appState.weeklyMeetings || []);
-        loadTodayPlans(getLocalDateInputValue());
-        ensureTransactionRows();
-        if (typeof loadStockPickupData === 'function') loadStockPickupData();
-        if (appState.pendingTransaction) txClientLock(true);
-        if (appState.transactionEdit) updateEditTransactionTotals();
-        loadDashboardMetrics();
-        if(typeof startAuditSync==='function')startAuditSync();
-        if(appState.currentView==='foto-kunjungan')reloadVisitPhotosOnly();
-        if(appState.metadataRefreshQueued){appState.metadataRefreshQueued=false;loadMetadata();}
-        else {var readyCallbacks=appState.metadataCallbacks||[];appState.metadataCallbacks=[];readyCallbacks.forEach(function(fn){fn();});}
       })
       .withFailureHandler(function(err) {
         appState.isLoadingMetadata = false;
@@ -477,8 +545,9 @@
         setMetadataWidgetState('error');
         showToast('Gagal terhubung ke server: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
         if(appState.metadataRefreshQueued){appState.metadataRefreshQueued=false;loadMetadata();}else appState.metadataCallbacks=[];
-      })
-      .getInitialAppMetadata();
+      });
+    if (typeof runner.getAppBootstrap === 'function') runner.getAppBootstrap(payload);
+    else runner.getInitialAppMetadata();
   }
 
   function populateAllSelects() {

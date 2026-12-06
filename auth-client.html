@@ -105,16 +105,28 @@
     }).catch(function(err) { showKchAuthError('Login Google belum siap. Sales dan Tamu dapat menggunakan username dan password. ' + err.message); });
   }
 
+  function getDefaultBootstrapFilters() {
+    return {
+      period: (typeof appState !== 'undefined' && appState.dashboardPeriod) ? appState.dashboardPeriod : 'TODAY',
+      startDate: '',
+      endDate: '',
+      teamId: (typeof appState !== 'undefined' && appState.dashboardTeamFilter) ? appState.dashboardTeamFilter : 'ALL',
+      attendanceDate: ''
+    };
+  }
+
   function handleKchAuthState(user) {
     if (kchSigningOut || kchGuestToken || kchGuestLoginPending) return;
     kchAuthGeneration++;
     resetKchSessionUi();
     if (!user) { showKchAuthError('Silakan masuk sebagai Sales, Tamu, atau Admin.'); return; }
     showKchAuthError('Memeriksa akses akun…');
-    kchRun().withSuccessHandler(function(result) {
+    var runner = kchRun().withSuccessHandler(function(result) {
       if (!result || !result.user || result.user.role !== 'ADMIN') { kchGoogleAccessFailure(new Error('ACCESS_DENIED: Login Google khusus Admin.')); return; }
       enterKchSession(result);
-    }).withFailureHandler(kchGoogleAccessFailure).getAuthProfile();
+    }).withFailureHandler(kchGoogleAccessFailure);
+    if (typeof runner.getAppBootstrap === 'function') runner.getAppBootstrap(getDefaultBootstrapFilters());
+    else runner.getAuthProfile();
   }
 
   function kchGoogleAccessFailure(err) {
@@ -136,7 +148,7 @@
     document.body.classList.remove('kch-locked');
     document.getElementById('kchAuthScreen').hidden = true;
     installKchAccountActions(result.user);
-    initApp();
+    initApp(result);
   }
 
   function toggleKchGuestLogin(role) {

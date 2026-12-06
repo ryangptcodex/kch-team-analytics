@@ -39,6 +39,17 @@ function checkKchGoogleConnection_() {
   return report;
 }
 
+function kchAuthCache_() {
+  if (typeof CacheService === 'undefined' || !CacheService || typeof CacheService.getScriptCache !== 'function') return null;
+  if (typeof fsReadEnabled_ !== 'function' || !fsReadEnabled_()) return null;
+  try { return CacheService.getScriptCache(); } catch (err) { return null; }
+}
+function kchAuthCacheEvictEmail_(email) {
+  var cache = kchAuthCache_();
+  if (!cache || !email) return;
+  try { cache.remove('KCH_ACC_' + txHash_(String(email).trim().toLowerCase()).slice(0, 24)); } catch (ignored) {}
+}
+
 function verifyFirebaseIdentity_(token) {
   if (typeof token !== 'string' || token.length > 16000 || token.split('.').length !== 3) {
     throw new Error('AUTH_REQUIRED: Silakan masuk dengan Google.');
@@ -55,6 +66,17 @@ function verifyFirebaseIdentity_(token) {
       typeof claims.iat !== 'number' || claims.iat > now + 60 ||
       !claims.firebase || claims.firebase.sign_in_provider !== 'google.com') {
     throw new Error('AUTH_REQUIRED: Sesi Google tidak valid atau kedaluwarsa.');
+  }
+  var authCache = kchAuthCache_();
+  var tokenCacheKey = authCache ? 'KCH_ID_' + txHash_(token).slice(0, 32) : '';
+  if (authCache && tokenCacheKey) {
+    try {
+      var cachedIdentity = authCache.get(tokenCacheKey);
+      if (cachedIdentity) {
+        var parsedId = JSON.parse(cachedIdentity);
+        if (parsedId && parsedId.uid === claims.sub && parsedId.email) return parsedId;
+      }
+    } catch (ignored) {}
   }
   // Decoding claims is NOT signature verification. Google's authenticated lookup
   // validates the token; only its authoritative user identity is trusted below.
@@ -80,7 +102,12 @@ function verifyFirebaseIdentity_(token) {
   if (user.validSince && (!claims.auth_time || claims.auth_time < Number(user.validSince))) {
     throw new Error('AUTH_REQUIRED: Sesi telah dicabut. Silakan masuk lagi.');
   }
-  return { uid: user.localId, email: String(user.email).trim().toLowerCase(), name: user.displayName || user.email };
+  var verified = { uid: user.localId, email: String(user.email).trim().toLowerCase(), name: user.displayName || user.email };
+  if (authCache && tokenCacheKey) {
+    var ttl = Math.min(45, Math.max(1, claims.exp - now));
+    try { authCache.put(tokenCacheKey, JSON.stringify(verified), ttl); } catch (ignored) {}
+  }
+  return verified;
 }
 
 function getAccessSheet_(create) {
@@ -146,6 +173,7 @@ function saveMyProfile_(payload) {
     sheet.getRange(entry.number, column).setNumberFormat('@').setValue(name);
     sheet.getRange(entry.number, 7).setValue(new Date());
     SpreadsheetApp.flush();
+    kchAuthCacheEvictEmail_(user.email);
     user.fullName = name;
     user.shortName = name.split(/\s+/)[0];
     logActivity_(user.email, 'UPDATE_PROFILE', user.email, 'Nama tampilan diperbarui.');
@@ -175,11 +203,27 @@ function resolveAccessUser_(identity) {
   var email=String(identity.email || '').trim().toLowerCase();
   var primary=email===KCH_BOOTSTRAP_ADMIN_EMAIL_;
   identity.email=email;
+  var accCache = kchAuthCache_();
+  var accCacheKey = accCache ? 'KCH_ACC_' + txHash_(email).slice(0, 24) : '';
+  if (accCache && accCacheKey) {
+    try {
+      var cachedAcc = accCache.get(accCacheKey);
+      if (cachedAcc) {
+        var parsedAcc = JSON.parse(cachedAcc);
+        if (parsedAcc && parsedAcc.email === email && parsedAcc.uid === identity.uid && parsedAcc.role === 'ADMIN') {
+          return parsedAcc;
+        }
+      }
+    } catch (ignored) {}
+  }
   var sheet=getAccessSheet_(false),access=readAdminAccess_(sheet,identity);
   if (!primary && !access) throw new Error('ACCESS_DENIED: Login Google hanya tersedia untuk akun Admin yang ditentukan.');
   // Established Admin sessions only read ACCESS_USERS. They do not acquire the
   // shared stock/write lock or flush a spreadsheet with no pending writes.
-  if(access && access.entry.row[1])return access.user;
+  if(access && access.entry.row[1]) {
+    if (accCache && accCacheKey) { try { accCache.put(accCacheKey, JSON.stringify(access.user), 45); } catch (ignored) {} }
+    return access.user;
+  }
   var lock=LockService.getScriptLock();
   try{lock.waitLock(10000);}catch(err){throw new Error('AUTH_UNAVAILABLE: Penyiapan akun sedang menunggu proses lain. Coba muat ulang sebentar lagi.');}
   try {
@@ -298,6 +342,7 @@ function saveBranchAdmin_(payload) {
       sheet.appendRow(row);
     }
     SpreadsheetApp.flush();
+    kchAuthCacheEvictEmail_(email);
     return {success:true,message:'Akun Admin cabang berhasil disimpan.'};
   } finally { lock.releaseLock(); }
 }
@@ -320,6 +365,7 @@ function saveAccessUser_(payload) {
     var guestColumns = guestAccessColumns_(sheet, false);
     if (guestColumns.session_version) sheet.getRange(index < 0 ? sheet.getLastRow() : index + 2, guestColumns.session_version).setValue(Utilities.getUuid().replace(/-/g, ''));
     SpreadsheetApp.flush();
+    kchAuthCacheEvictEmail_(KCH_GUEST_EMAIL_);
     logActivity_(user.email, 'UPDATE_GUEST_ACCESS', KCH_GUEST_EMAIL_, JSON.stringify({ status: status }));
     return { success: true, message: 'Status akun Tamu berhasil disimpan.' };
   } finally { lock.releaseLock(); }
@@ -347,6 +393,7 @@ function kchApi(token, method, args) {
     getStockCountPreview:function(payload){return getStockCountPreview_(payload);},
     getOperationsSetup:function(page,keyword){return getOperationsSetup_(page,keyword);}, getOperationsReference:function(kind,id){return getOperationsReference_(kind,id);}, saveOperationalChange:function(payload){return saveOperationalChange_(payload);},
     getAuthProfile: function() { return { success: true, user: getCurrentUserInfo_() }; },
+    getAppBootstrap: getAppBootstrap_,
     saveMyProfile: saveMyProfile_,
     listAccessUsers: listAccessUsers_, saveAccessUser: saveAccessUser_,
     saveGuestCredentials: saveGuestCredentials_, saveSalesCredentials: saveSalesCredentials_, saveBranchAdmin: saveBranchAdmin_,
@@ -369,6 +416,7 @@ function kchApi(token, method, args) {
   try {
     if(typeof KCH_PERIOD_CACHE_!=='undefined')KCH_PERIOD_CACHE_=null;
     if(typeof KCH_OPERATION_CACHE_!=='undefined')KCH_OPERATION_CACHE_=null;
+    if(typeof KCH_FS_REQ_CACHE_!=='undefined')KCH_FS_REQ_CACHE_=null;
     if (typeof token === 'string' && token.indexOf('KCHS_') === 0) KCH_REQUEST_USER_ = resolveSalesSession_(token);
     else if (typeof token === 'string' && token.indexOf('KCHG_') === 0) KCH_REQUEST_USER_ = resolveGuestSession_(token);
     else {
@@ -380,12 +428,12 @@ function kchApi(token, method, args) {
       }
     }
     var user = getCurrentUserInfo_();
-    var guestReads = ['getSyncStatus','getSalesPhotoEvidenceBatch','getOperationsSetup','getSalesPhotoEvidence','getMonthlyArchives','getMonthlyArchiveTable','getSalesCashDepositEvidence', 'getStockPickupData', 'getStockPickupEvidence', 'getAuthProfile', 'getInitialAppMetadata', 'getDashboardMetrics',
+    var guestReads = ['getSyncStatus','getSalesPhotoEvidenceBatch','getOperationsSetup','getSalesPhotoEvidence','getMonthlyArchives','getMonthlyArchiveTable','getSalesCashDepositEvidence', 'getStockPickupData', 'getStockPickupEvidence', 'getAuthProfile', 'getAppBootstrap', 'getInitialAppMetadata', 'getDashboardMetrics',
       'getAttendanceByDate', 'getVisitPhotosByDate', 'getTodayPlans', 'getWeeklyMeetings', 'getKchNews',
       'getTransactionsPaginated', 'getTransactionDetail', 'getAllTransactionsForExport', 'getMonthlyTeamReport',
       'getScoreSetup', 'getScoreReport', 'getScoreTeamSummary', 'getIncentiveSetup', 'getIncentiveReport'];
     if (user.role === 'GUEST' && guestReads.indexOf(method) < 0) throw new Error('ACCESS_DENIED: Akun Tamu hanya boleh melihat data.');
-    var salesMethods = ['getAuthProfile','getSyncStatus','getInitialAppMetadata','getDashboardMetrics','getAttendanceByDate','getVisitPhotosByDate',
+    var salesMethods = ['getAuthProfile','getAppBootstrap','getSyncStatus','getInitialAppMetadata','getDashboardMetrics','getAttendanceByDate','getVisitPhotosByDate',
       'getTodayPlans','getSalesPhotoEvidence','getSalesPhotoEvidenceBatch','getStockPickupData','getStockPickupEvidence','getSalesCashDepositEvidence',
       'getTransactionsPaginated','getTransactionDetail','getAllTransactionsForExport','exportOfficeReport','getMonthlyTeamReport','getScoreSetup','getScoreReport',
       'getMonthlyArchives','getMonthlyArchiveTable','saveTodayPlan','archiveTodayPlan','getIncentiveSetup','getIncentiveReport','saveSalesPhotoUpload','saveSalesTransaction','getSalesTransactionRequestStatus',
@@ -416,6 +464,7 @@ function kchApi(token, method, args) {
       logActivity_(user.email, 'UPLOAD_' + String(args[1]).toUpperCase(), args[0].salesId,
         JSON.stringify({ salesId: args[0].salesId, date: args[0].date, actorRole: user.role, assisted: user.role === 'ADMIN' }));
     }
+    if (typeof fsSyncAfterApiWrite_ === 'function') fsSyncAfterApiWrite_(method, result);
     return user.role === 'GUEST' ? kchGuestView_(result) : result;
-  } finally { KCH_REQUEST_USER_ = null; if(typeof KCH_PERIOD_CACHE_!=='undefined')KCH_PERIOD_CACHE_=null;if(typeof KCH_OPERATION_CACHE_!=='undefined')KCH_OPERATION_CACHE_=null; }
+  } finally { KCH_REQUEST_USER_ = null; if(typeof KCH_PERIOD_CACHE_!=='undefined')KCH_PERIOD_CACHE_=null;if(typeof KCH_OPERATION_CACHE_!=='undefined')KCH_OPERATION_CACHE_=null;if(typeof KCH_FS_REQ_CACHE_!=='undefined')KCH_FS_REQ_CACHE_=null; }
 }

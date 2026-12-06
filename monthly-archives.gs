@@ -148,6 +148,7 @@ function archiveRun_(ss, scheduled) {
       if(!saved){if([400,403,404].indexOf(err.httpStatus)>=0)txMarkFailed_(ctx,meta,receipt,'ARCHIVE_REJECTED',err.message);throw err;}
     }
     PropertiesService.getScriptProperties().setProperty('KCH_ARCHIVE_CHECKED_MONTH',archiveMonth_());
+    if (typeof fsSyncTablesSafe_ === 'function') fsSyncTablesSafe_(['SALES_TRANSACTIONS','ATTENDANCE','VISIT_PHOTOS','TODAY_PLAN','ACTIVITY_LOGS']);
     if(control){control.getRange('B8').setValue('Berhasil');control.getRange('B11').setValue(plan.changes.join('\n')+'\nMaster, akun dan saldo stok tetap. Lihat menu Arsip Bulanan.');}
     return {success:true,archivedRows:plan.records.length,backupUrl:backupUrl};
   }catch(err){PropertiesService.getScriptProperties().setProperty('KCH_ARCHIVE_ERROR_MONTH',archiveMonth_());if(control){control.getRange('B8').setValue('Arsip gagal / perlu diperiksa');control.getRange('B11').setValue(err.message+(err.apiMessage?'\nRincian Google: '+err.apiMessage:'')+(backupUrl?'\nSalinan lengkap: '+backupUrl:'')+([400,403,404].indexOf(err.httpStatus)>=0?'\nPermintaan ditolak Google; pemindahan aktivitas tidak diterapkan. Perbaiki penyebab lalu jalankan setupArsipBulanan lagi.':'\nHentikan input bila hasil belum pasti; jangan hapus jurnal PENDING.'));}throw err;}
